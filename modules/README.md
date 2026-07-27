@@ -86,12 +86,12 @@ const recorder = new M.SessionRecorder({
     driverVersion: (await M.probes.probeVideoDriver())?.driverVersion,
   }),
   sensorProvider: async () => {                       // échantillon 5 s (léger)
-    const gpu = await M.probes.probeNvidia();
+    const gpu = await M.probes.readGpuSensors();      // NVIDIA exact, sinon ACPI approx.
     return { gpuTemp: gpu?.tempC ?? null };
   },
   probeSignals: async () => ({                        // sondes déclenchées SUR épisode de stutter
     topProcess: await M.probes.probeTopProcess([M.FORTNITE_EXE]),
-    gpu: await M.probes.probeNvidia(),
+    gpu: await M.probes.readGpuSensors(),
     ramFreeMb: await M.probes.probeFreeRamMb(),
     recentGamePatchHours: await M.probes.probeGamePatchAgeHours(
       path.join('C:', 'Program Files', 'Epic Games', 'Fortnite', 'FortniteGame', 'Content', 'Paks')),

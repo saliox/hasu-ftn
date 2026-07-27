@@ -7,7 +7,7 @@
  */
 
 const { EventEmitter } = require('events');
-const { probeNvidia, probeVideoDriver } = require('./probes');
+const { readGpuSensors, probeVideoDriver } = require('./probes');
 
 const DRIVER_MAX_AGE_DAYS = 180;
 
@@ -41,16 +41,20 @@ class AlertCenter extends EventEmitter {
   }
 
   async _checkThrottle() {
-    const gpu = await probeNvidia();
-    // NVIDIA uniquement pour l'instant : sans nvidia-smi (AMD/Intel), aucune
-    // alerte thermique n'est possible — assumé, pas de fallback implémenté.
+    // Multi-vendeurs : NVIDIA via nvidia-smi (température exacte + throttle),
+    // AMD/Intel via la zone thermique ACPI (approximatif, seuil plus haut,
+    // formulation prudente). Aucun capteur → pas d'alerte, assumé.
+    const gpu = await readGpuSensors();
     if (!gpu) return;
     if (gpu.throttleActive) {
       this._once('gpu-throttle', 'warn',
         `Le GPU throttle (${Math.round(gpu.tempC)} °C) : les FPS vont chuter. Vérifie la ventilation et la poussière.`);
-    } else if (gpu.tempC >= 88) {
+    } else if (gpu.source === 'nvidia-smi' && gpu.tempC >= 88) {
       this._once('gpu-hot', 'warn',
         `Température GPU élevée (${Math.round(gpu.tempC)} °C) — throttling probable si ça continue de monter.`);
+    } else if (gpu.source === 'acpi' && gpu.tempC >= 95) {
+      this._once('sys-hot', 'warn',
+        `Température machine élevée (~${Math.round(gpu.tempC)} °C, capteur ACPI approximatif) — vérifie la ventilation.`);
     }
   }
 

@@ -125,6 +125,42 @@ async function probeVideoDriver() {
   };
 }
 
+/** Dixièmes de kelvin (format ACPI) → °C. Pur, exporté pour les tests. */
+function acpiTenthKelvinToC(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const c = n / 10 - 273.15;
+  return c > -20 && c < 150 ? Math.round(c * 10) / 10 : null; // hors plage = capteur factice
+}
+
+/**
+ * Température de zone thermique ACPI (niveau machine, approximative ; selon
+ * les cartes mères, absente ou accessible seulement en admin → null).
+ */
+async function probeAcpiTempC() {
+  const out = await runPs(
+    'Get-CimInstance -Namespace root/wmi MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CurrentTemperature'
+  );
+  if (!out) return null;
+  const temps = out.split(/\r?\n/).map((l) => acpiTenthKelvinToC(l.trim())).filter((t) => t != null);
+  return temps.length ? Math.max(...temps) : null;
+}
+
+/**
+ * Capteurs thermiques multi-vendeurs, au mieux des moyens disponibles :
+ * - NVIDIA : nvidia-smi → température GPU exacte + raison de throttle
+ * - AMD/Intel : zone ACPI → température machine approximative, pas d'info de
+ *   throttle (throttleActive: null) — mieux qu'aucun signal ; la `source`
+ *   est explicitée pour que les alertes/l'UI adaptent leur formulation.
+ * @returns {Promise<{source:'nvidia-smi'|'acpi', tempC, throttleActive:boolean|null, driverVersion?:string}|null>}
+ */
+async function readGpuSensors() {
+  const nv = await probeNvidia();
+  if (nv) return { source: 'nvidia-smi', ...nv };
+  const tempC = await probeAcpiTempC();
+  return tempC != null ? { source: 'acpi', tempC, throttleActive: null } : null;
+}
+
 /**
  * Heures écoulées depuis la dernière modification des paks Fortnite
  * (approxime « un patch vient d'être installé » pour le signal shaders).
@@ -139,4 +175,8 @@ async function probeGamePatchAgeHours(paksDir) {
   }
 }
 
-module.exports = { run, runPs, parseJsonArray, probeNvidia, probeTopProcess, probeFreeRamMb, probeVideoDriver, probeGamePatchAgeHours };
+module.exports = {
+  run, runPs, parseJsonArray,
+  probeNvidia, probeAcpiTempC, readGpuSensors, acpiTenthKelvinToC,
+  probeTopProcess, probeFreeRamMb, probeVideoDriver, probeGamePatchAgeHours,
+};
