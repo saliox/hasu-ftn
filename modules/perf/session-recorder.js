@@ -48,6 +48,10 @@ class SessionRecorder {
   }
 
   start() {
+    // idempotent : un second start() dupliquait les listeners → _begin() lancé
+    // plusieurs fois par lancement de jeu
+    if (this._started) return;
+    this._started = true;
     this.watcher.on('start', () => this._begin().catch((e) => this._safeError(e)));
     this.watcher.on('stop', () => this._end().catch((e) => this._safeError(e)));
     this.watcher.start();
@@ -126,6 +130,9 @@ class SessionRecorder {
         s.bucket = [];
         let sensors = {};
         try { sensors = (await this.sensorProvider()) || {}; } catch { /* capteurs optionnels */ }
+        // clearInterval n'annule pas un tick déjà en vol : après _end(), ne pas
+        // écrire un sample dans une session déjà finalisée
+        if (this._session !== s) return;
         for (const [k, v] of Object.entries(sensors)) {
           if (Number.isFinite(v)) s.sensorsMax[k] = Math.max(s.sensorsMax[k] ?? -Infinity, v);
         }

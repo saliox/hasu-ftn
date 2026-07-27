@@ -128,7 +128,11 @@ function saveUserProfile(profilesDir, profile) {
     } catch { /* illisible : ne pas l'écraser */ }
     file = path.join(profilesDir, `${safe}-${i}.json`);
   }
-  fs.writeFileSync(file, JSON.stringify(payload, null, 2));
+  // écriture atomique : un crash en pleine écriture laissait un JSON tronqué,
+  // silencieusement écarté par loadUserProfiles → profil perdu sans trace
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2));
+  fs.renameSync(tmp, file);
   return file;
 }
 

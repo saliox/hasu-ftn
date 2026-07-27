@@ -14,7 +14,8 @@ function gpuTier(name, vramGb = null) {
   const n = (name || '').toLowerCase();
 
   // GPU intégrés → low
-  if (/(uhd graphics|hd graphics|iris|vega \d\b|radeon\(tm\) graphics|radeon graphics)/.test(n)) return 'low';
+  // vega \d+ : « Vega 11 » (APU Ryzen) ne matchait pas \d\b et filait au tier supérieur
+  if (/(uhd graphics|hd graphics|iris|vega \d+\b|radeon\(tm\) graphics|radeon graphics)/.test(n)) return 'low';
 
   // NVIDIA
   if (/rtx\s*\d{3,4}/.test(n)) return 'high';

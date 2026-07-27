@@ -32,14 +32,21 @@ function makeBackup(srcPath, backupDir, keep = KEEP) {
   for (let i = 1; fs.existsSync(dest); i++) {
     dest = path.join(backupDir, `${base}-${stamp()}-${i}.ini`);
   }
-  fs.copyFileSync(srcPath, dest);
+  // copie atomique (tmp + rename) : un crash en pleine copie laissait un
+  // backup tronqué que restoreBackup aurait réécrit tel quel dans l'ini
+  const tmp = dest + '.tmp';
+  fs.copyFileSync(srcPath, tmp);
+  fs.renameSync(tmp, dest);
   rotate(backupDir, keep);
   return dest;
 }
 
 function rotate(backupDir, keep = KEEP) {
   const files = listBackups(backupDir);
-  for (const f of files.slice(keep)) fs.rmSync(f.path);
+  for (const f of files.slice(keep)) {
+    // un fichier verrouillé ne doit pas interrompre le reste de la rotation
+    try { fs.rmSync(f.path); } catch { /* retenté à la prochaine rotation */ }
+  }
 }
 
 /** Backups du plus récent au plus ancien. @returns {[{path, name, mtimeMs, size}]} */
@@ -47,7 +54,7 @@ function listBackups(backupDir) {
   if (!fs.existsSync(backupDir)) return [];
   return fs
     .readdirSync(backupDir)
-    .filter((n) => n.endsWith('.ini'))
+    .filter((n) => n.endsWith('.ini')) // les .tmp d'une copie interrompue sont ignorés
     .map((n) => {
       const p = path.join(backupDir, n);
       const st = fs.statSync(p);
