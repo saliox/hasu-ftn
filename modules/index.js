@@ -13,6 +13,7 @@ module.exports = {
   ...require('./perf/session-recorder'),
   ...require('./perf/pingmon'),
   ...require('./perf/alerts'),
+  ...require('./perf/cpu-governor'),
 
   // Config jeu (backups, profils)
   iniEdit: require('./config/ini-edit'),

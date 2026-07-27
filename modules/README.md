@@ -17,7 +17,8 @@ modules/
 │   ├── session-store.js      historique JSON (sessions, samples 5 s, comparatif configs)
 │   ├── session-recorder.js   orchestrateur : branche tout ensemble
 │   ├── pingmon.js            ping des régions Epic + surveillance en partie
-│   └── alerts.js             throttle GPU, driver ancien, relais ping (anti-spam)
+│   ├── alerts.js             throttle GPU, driver ancien, relais ping (anti-spam)
+│   └── cpu-governor.js       limite CPU de l'app elle-même (réglage utilisateur)
 ├── config/
 │   ├── ini-edit.js           édition sûre du GameUserSettings.ini (+ hashFile)
 │   ├── backups.js            backups horodatés, rotation 30, restauration
@@ -105,6 +106,34 @@ recorder.start();
 // démarrage/arrêt des périphériques de session
 recorder.watcher.on('start', () => { alerts.sessionStart(); pingMon.start(); });
 recorder.watcher.on('stop', () => { alerts.sessionEnd(); pingMon.stop(); });
+```
+
+## Limite CPU de l'app (réglage « CPU max »)
+
+Expose un réglage utilisateur « CPU max de Hasu ftn (%) » : l'app mesure sa
+propre consommation (`process.cpuUsage`, aucune dépendance) et dégrade sa
+cadence pour rester sous la limite — **jamais la donnée** (capture PresentMon
+et samples 5 s intacts), seulement l'affichage et les sondes accessoires.
+
+```js
+const gov = new M.CpuGovernor({ maxCpuPct: réglageUtilisateur }); // ex. 10 (% d'un cœur)
+gov.start();
+gov.on('change', ({ level, cpuPct }) => log(`gouverneur CPU : niveau ${level} (${cpuPct.toFixed(1)} %)`));
+
+// niveau 0 → tout à cadence normale ; 1 → ×2 ; 2 → ×4 (gov.intervalFactor)
+let uiTick = 0, sensorTick = 0, lastSensors = {};
+const recorder = new M.SessionRecorder({
+  // ...
+  onLiveStats: (s) => {                                   // UI temps réel ralentie sous charge
+    if (uiTick++ % gov.intervalFactor === 0) win.webContents.send('perf:live', s);
+  },
+  sensorProvider: async () => {                           // sondes espacées sous charge
+    if (sensorTick++ % gov.intervalFactor !== 0) return lastSensors;
+    const gpu = await M.probes.readGpuSensors();
+    return (lastSensors = { gpuTemp: gpu?.tempC ?? null });
+  },
+});
+// quand l'utilisateur change le réglage : gov.setMaxCpuPct(nouvelleValeur)
 ```
 
 ## Profils de config (onglet Config jeu)
