@@ -76,6 +76,26 @@ test('diagnose : aucun signal → aucune cause affirmée', () => {
   assert.strictEqual(d.length, 0);
 });
 
+test('StutterDetector : une chute de FPS durable ne fige plus la médiane', () => {
+  // Régression : les spikes exclus de l'historique figeaient la médiane à
+  // 5 ms → chaque frame d'un endgame à 35 fps restait un « spike » à vie.
+  const det = new StutterDetector();
+  const episodes = [];
+  det.on('episode', (e) => episodes.push(e));
+  let t = feedFrames(det, 200, 5, 1_000_000); // régime 200 fps
+  for (let i = 0; i < 300; i++) { det.push(28.6, t); t += 30; } // chute stable à 35 fps
+  det.flush(t + 10_000);
+  const totalSpikes = episodes.reduce((s, e) => s + e.spikes, 0);
+  assert.ok(episodes.length >= 1, 'la transition doit produire au moins un épisode');
+  assert.ok(totalSpikes < 150, `la médiane doit s'adapter (spikes=${totalSpikes}, attendu < 150)`);
+  // une fois adaptée, les frames à 28,6 ms ne sont plus des spikes
+  const after = [];
+  det.on('episode', (e) => after.push(e));
+  for (let i = 0; i < 100; i++) { det.push(28.6, t); t += 30; }
+  det.flush(t + 10_000);
+  assert.strictEqual(after.length, 0);
+});
+
 test('gpuBoundRatio : PresentMon 2.x', () => {
   const rows = [
     { FrameTime: '20', GPUBusy: '19' },  // GPU-bound

@@ -7,31 +7,53 @@
  * évite les faux positifs à haut FPS (2,5 ms → 7 ms n'est pas perceptible).
  * Les spikes rapprochés (< 2 s) sont regroupés en « épisodes » pour ne pas
  * spammer le diagnostic.
+ *
+ * Les spikes entrent AUSSI dans l'historique de référence : la médiane est
+ * robuste aux valeurs isolées, et une chute de FPS durable (endgame à 35 fps)
+ * fait remonter la référence, donc les frames redeviennent normales — sans
+ * ça, la médiane restait figée et chaque frame était un « spike » à vie.
+ * Ceinture de sécurité : un épisode est de toute façon clos au bout de
+ * maxEpisodeMs.
  */
 
 const { EventEmitter } = require('events');
 
+const MAX_EPISODE_ROWS = 200; // gpuBoundRatio n'a besoin que d'un ratio
+
 class StutterDetector extends EventEmitter {
-  constructor({ historySize = 200, warmupFrames = 50, minSpikeMs = 25, ratio = 2.5, episodeGapMs = 2000 } = {}) {
+  constructor({
+    historySize = 200, warmupFrames = 50, minSpikeMs = 25, ratio = 2.5,
+    episodeGapMs = 2000, maxEpisodeMs = 30_000, medianEveryN = 16,
+  } = {}) {
     super();
     this.historySize = historySize;
     this.warmupFrames = warmupFrames;
     this.minSpikeMs = minSpikeMs;
     this.ratio = ratio;
     this.episodeGapMs = episodeGapMs;
+    this.maxEpisodeMs = maxEpisodeMs;
+    this.medianEveryN = medianEveryN;
     this._history = [];
+    this._cachedMedian = null;
+    this._sinceMedian = 0;
     this._episode = null; // {startedAt, lastSpikeAt, spikes, worstMs, rows}
   }
 
   _median() {
-    if (this._history.length === 0) return null;
-    const s = Array.from(this._history).sort((a, b) => a - b);
-    return s[Math.floor(s.length / 2)];
+    // recalculée tous les medianEveryN push (le tri complet à chaque frame
+    // coûtait ~0,5 % d'un cœur à 144 fps pour une valeur quasi statique)
+    if (this._cachedMedian === null || ++this._sinceMedian >= this.medianEveryN) {
+      this._sinceMedian = 0;
+      if (this._history.length === 0) return null;
+      const s = Array.from(this._history).sort((a, b) => a - b);
+      this._cachedMedian = s[Math.floor(s.length / 2)];
+    }
+    return this._cachedMedian;
   }
 
   /**
-   * À appeler pour chaque frame. `row` (optionnel) = ligne PresentMon,
-   * utilisée pour le signal CPUBusy/GPUBusy du diagnostic (PresentMon 2.x).
+   * À appeler pour chaque frame. `row` (optionnel) = champs PresentMon
+   * ({FrameTime, GPUBusy}) pour le signal GPU-bound du diagnostic (2.x).
    */
   push(ft, now = Date.now(), row = null) {
     const median = this._median();
@@ -39,11 +61,12 @@ class StutterDetector extends EventEmitter {
     const spike = warmedUp && ft > Math.max(this.minSpikeMs, median * this.ratio);
 
     if (spike) {
-      if (this._episode && now - this._episode.lastSpikeAt <= this.episodeGapMs) {
-        this._episode.spikes++;
-        this._episode.lastSpikeAt = now;
-        this._episode.worstMs = Math.max(this._episode.worstMs, ft);
-        if (row) this._episode.rows.push(row);
+      const ep = this._episode;
+      if (ep && now - ep.lastSpikeAt <= this.episodeGapMs && now - ep.startedAt < this.maxEpisodeMs) {
+        ep.spikes++;
+        ep.lastSpikeAt = now;
+        ep.worstMs = Math.max(ep.worstMs, ft);
+        if (row && ep.rows.length < MAX_EPISODE_ROWS) ep.rows.push(row);
       } else {
         this._closeEpisode(now);
         this._episode = { startedAt: now, lastSpikeAt: now, spikes: 1, worstMs: ft, rows: row ? [row] : [] };
@@ -53,12 +76,8 @@ class StutterDetector extends EventEmitter {
       this._closeEpisode(now);
     }
 
-    // Les spikes n'entrent pas dans l'historique : ils fausseraient la médiane
-    // de référence pendant un épisode long.
-    if (!spike) {
-      this._history.push(ft);
-      if (this._history.length > this.historySize) this._history.shift();
-    }
+    this._history.push(ft);
+    if (this._history.length > this.historySize) this._history.shift();
   }
 
   /** À appeler en fin de session pour émettre un éventuel épisode en cours. */

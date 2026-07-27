@@ -21,6 +21,7 @@ test('gpuTier : inconnu → VRAM tranche', () => {
   assert.strictEqual(gpuTier('GPU Mystère', 4), 'mid');
   assert.strictEqual(gpuTier('GPU Mystère', 2), 'low');
   assert.strictEqual(gpuTier('GPU Mystère'), 'mid'); // sans VRAM : prudent
+  assert.strictEqual(gpuTier('GPU Mystère', NaN), 'mid'); // NaN ≠ « low »
 });
 
 test('recommendRenderer', () => {
@@ -45,6 +46,19 @@ test('screenUnderused', () => {
   const r = screenUnderused(60, 144);
   assert.ok(r && r.message.includes('144'));
   assert.strictEqual(screenUnderused(144, 144), null);
+  // Windows rapporte souvent 59 pour un 60 Hz : pas de harcèlement
+  assert.strictEqual(screenUnderused(59, 60), null);
+});
+
+test('recommendFpsCap : hz absent/zéro → repli sur 60, jamais de NaN', () => {
+  for (const hz of [undefined, 0, NaN]) {
+    const opts = recommendFpsCap({ hz, fpsAvgMeasured: 300 });
+    for (const o of opts) {
+      assert.ok(o.cap === 0 || Number.isFinite(o.cap), `cap invalide: ${o.cap}`);
+      assert.ok(!/undefined|NaN/.test(o.label), `label invalide: ${o.label}`);
+    }
+    assert.strictEqual(opts.find((o) => o.default).cap, 120); // 2×60
+  }
 });
 
 test('recommendFromMeasurements', () => {
@@ -63,5 +77,9 @@ test('builtinProfiles : ajustés au tier et au Hz', () => {
   // les 3 profils existent et n'ont que des valeurs string (format ini)
   for (const p of builtinProfiles()) {
     for (const v of Object.values(p.settings)) assert.strictEqual(typeof v, 'string');
+  }
+  // hz indisponible → repli 60, jamais « NaN.000000 » dans l'ini
+  for (const p of builtinProfiles('mid', undefined)) {
+    assert.ok(!/NaN|undefined/.test(p.settings.FrameRateLimit), p.settings.FrameRateLimit);
   }
 });

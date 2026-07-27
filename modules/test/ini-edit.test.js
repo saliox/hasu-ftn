@@ -39,9 +39,10 @@ test('diffValues : changed / unchanged / missing', () => {
 test('applyValues : remplace en place, ne touche à rien d’autre', () => {
   const r = applyValues(SAMPLE, { 'FrameRateLimit': '240.000000', 'sg.ShadowQuality': '0' });
   assert.match(r.text, /FrameRateLimit=240\.000000/);
-  // première occurrence changée, le doublon plus bas est intact
+  // TOUTES les occurrences changées (UE applique la dernière : n'en changer
+  // qu'une pouvait laisser la valeur effective intacte dans l'autre section)
   const occurrences = r.text.split(/\r\n/).filter((l) => l.startsWith('sg.ShadowQuality='));
-  assert.deepStrictEqual(occurrences, ['sg.ShadowQuality=0', 'sg.ShadowQuality=3']);
+  assert.deepStrictEqual(occurrences, ['sg.ShadowQuality=0', 'sg.ShadowQuality=0']);
   // sections, commentaires, EOL Windows préservés
   assert.ok(r.text.includes('[ScalabilityGroups]'));
   assert.ok(r.text.includes('; commentaire=pas une clé'));
@@ -60,4 +61,22 @@ test('applyValues : clé absente signalée, jamais ajoutée', () => {
   const r = applyValues(SAMPLE, { 'NouvelleCle': '42' });
   assert.strictEqual(r.text, SAMPLE);
   assert.deepStrictEqual(r.missing, ['NouvelleCle']);
+});
+
+test('applyValues : valeur multi-ligne refusée (anti-injection de sections)', () => {
+  assert.throws(
+    () => applyValues(SAMPLE, { 'FrameRateLimit': '240.000000\r\n[Section]\r\nCle=1' }),
+    /multi-ligne/
+  );
+});
+
+test('diffValues : espaces autour du = tolérés (comparaison trimée)', () => {
+  const d = diffValues('FrameRateLimit = 60.000000\n', { 'FrameRateLimit': '60.000000' });
+  assert.deepStrictEqual(d.changed, []);
+  assert.deepStrictEqual(d.unchanged, ['FrameRateLimit']);
+});
+
+test('applyValues : EOL mixtes préservées ligne à ligne', () => {
+  const r = applyValues('A=1\nB=2\r\nC=3\n', { A: '9' });
+  assert.strictEqual(r.text, 'A=9\nB=2\r\nC=3\n');
 });

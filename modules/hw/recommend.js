@@ -32,8 +32,8 @@ function gpuTier(name, vramGb = null) {
   // Intel Arc
   if (/arc\s*a?\d{3}/.test(n)) return 'mid';
 
-  // Inconnu → la VRAM tranche
-  if (vramGb != null) return vramGb >= 8 ? 'high' : vramGb >= 4 ? 'mid' : 'low';
+  // Inconnu → la VRAM tranche (NaN ne doit pas classer « low »)
+  if (Number.isFinite(vramGb)) return vramGb >= 8 ? 'high' : vramGb >= 4 ? 'mid' : 'low';
   return 'mid';
 }
 
@@ -48,6 +48,10 @@ function recommendRenderer(tier) {
  * @returns {[{cap, label, default?: true}]}
  */
 function recommendFpsCap({ hz, fpsAvgMeasured = null }) {
+  // displayFrequency (Electron) peut être 0/undefined → sans cette garde,
+  // les libellés affichaient « undefined FPS » et le cap par défaut était NaN
+  if (!Number.isFinite(hz) || hz <= 0) hz = 60;
+  hz = Math.round(hz);
   if (fpsAvgMeasured != null && fpsAvgMeasured < hz * 0.95) {
     // GPU limite : plafonner à l'écran régularise les frametimes sans rien perdre
     return [{ cap: hz, label: `${hz} FPS (= écran) : frametimes réguliers, moins de chauffe — recommandé, ton GPU ne dépasse pas l'écran de toute façon`, default: true }];
@@ -64,7 +68,8 @@ function recommendFpsCap({ hz, fpsAvgMeasured = null }) {
  * (cas très fréquent : écran 144 Hz laissé en 60 Hz).
  */
 function screenUnderused(activeHz, maxSupportedHz) {
-  if (!activeHz || !maxSupportedHz || maxSupportedHz <= activeHz) return null;
+  // tolérance > 1 Hz : Windows rapporte couramment 59 pour un écran 60 Hz
+  if (!activeHz || !maxSupportedHz || maxSupportedHz - activeHz <= 1) return null;
   return {
     activeHz,
     maxSupportedHz,

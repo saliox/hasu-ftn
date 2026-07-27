@@ -59,10 +59,13 @@ function listBackups(backupDir) {
 /**
  * Restaure un backup vers le fichier de réglages. Toujours réversible :
  * le fichier courant est lui-même sauvegardé avant d'être écrasé.
+ * Le contenu du backup est lu AVANT la sauvegarde du courant : celle-ci
+ * déclenche la rotation, qui pouvait supprimer le backup même qu'on
+ * restaurait (dossier au quota + restauration du plus ancien → ENOENT).
  */
 function restoreBackup(backupPath, destPath, backupDir) {
-  makeBackup(destPath, backupDir);
   const content = fs.readFileSync(backupPath, 'utf8');
+  makeBackup(destPath, backupDir);
   writeIniAtomic(destPath, content);
 }
 

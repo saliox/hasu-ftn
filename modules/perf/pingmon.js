@@ -28,8 +28,10 @@ function pingOnce(host, timeoutMs = 1500) {
       { windowsHide: true, timeout: timeoutMs + 2000, encoding: 'utf8' },
       (err, stdout) => {
         if (err || !stdout) return resolve(null);
-        // FR : « temps=23 ms » ou « temps<1ms » ; EN : « time=23ms »
-        const m = stdout.match(/(?:temps|time)\s*[=<]\s*(\d+)\s*ms/i);
+        // ping.exe est localisé : « temps=23 ms » (fr), « time=23ms » (en),
+        // « Zeit=23ms » (de)… → on matche le motif « =23ms » indépendamment
+        // du mot, sinon chaque réponse valide comptait comme une perte
+        const m = stdout.match(/[=<]\s*(\d+)\s*ms/i);
         resolve(m ? parseInt(m[1], 10) : null);
       }
     );
@@ -78,10 +80,15 @@ class PingMonitor extends EventEmitter {
     this._history = [];
     this._spikes = 0;
     this._losses = [];
+    this._gen = (this._gen || 0) + 1; // invalide les ticks en vol
   }
 
   async _tick() {
+    const gen = (this._gen = this._gen || 0);
     const ms = await pingOnce(this.host);
+    // un pingOnce peut durer 3,5 s : si stop() est passé entre-temps, ne pas
+    // réémettre ni réensemencer l'état de la session suivante
+    if (gen !== this._gen) return;
     this.emit('sample', { ms });
     const now = Date.now();
 

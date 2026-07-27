@@ -30,6 +30,9 @@ class GameWatcher extends EventEmitter {
   stop() {
     if (this._timer) clearInterval(this._timer);
     this._timer = null;
+    // sans cette remise à zéro, un start() ultérieur avec le jeu toujours
+    // ouvert n'émettait jamais 'start' (found && !running restait faux)
+    this.running = false;
   }
 
   _check() {
@@ -39,7 +42,9 @@ class GameWatcher extends EventEmitter {
       { windowsHide: true, timeout: 5000, encoding: 'utf8' },
       (err, stdout) => {
         if (err) return; // poll suivant
-        const found = stdout.toLowerCase().includes(this.exeName.toLowerCase());
+        // parse ancré du CSV ("nom","pid",…) plutôt qu'un includes() global
+        const prefix = `"${this.exeName.toLowerCase()}"`;
+        const found = stdout.toLowerCase().split('\n').some((l) => l.trim().startsWith(prefix));
         if (found && !this.running) {
           this.running = true;
           this.emit('start');

@@ -32,15 +32,19 @@ class AlertCenter extends EventEmitter {
     this._timer = null;
   }
 
-  _once(id, level, message) {
-    if (this._emitted.has(id)) return;
+  _once(id, level, message, extra = {}) {
+    if (this._emitted.has(id)) return null;
     this._emitted.add(id);
-    this.emit('alert', { id, level, message });
+    const alert = { id, level, message, ...extra };
+    this.emit('alert', alert);
+    return alert;
   }
 
   async _checkThrottle() {
     const gpu = await probeNvidia();
-    if (!gpu) return; // AMD/Intel : fallback thermique via sensorProvider si dispo
+    // NVIDIA uniquement pour l'instant : sans nvidia-smi (AMD/Intel), aucune
+    // alerte thermique n'est possible — assumé, pas de fallback implémenté.
+    if (!gpu) return;
     if (gpu.throttleActive) {
       this._once('gpu-throttle', 'warn',
         `Le GPU throttle (${Math.round(gpu.tempC)} °C) : les FPS vont chuter. Vérifie la ventilation et la poussière.`);
@@ -64,14 +68,14 @@ class AlertCenter extends EventEmitter {
     const url = name.includes('nvidia') ? 'https://www.nvidia.com/fr-fr/drivers/'
       : name.includes('amd') || name.includes('radeon') ? 'https://www.amd.com/fr/support'
       : 'https://www.intel.fr/content/www/fr/fr/download-center/home.html';
-    const alert = {
-      id: 'driver-old',
-      level: 'info',
-      message: `Ton driver GPU date de ${Math.round(ageDays / 30)} mois (${drv.driverVersion}). Une mise à jour peut améliorer les perfs Fortnite.`,
-      url,
-    };
-    this.emit('alert', alert);
-    return alert;
+    // passe par _once : même dédup et même forme de payload que les autres
+    // alertes (l'émission directe contournait l'anti-spam promis par la classe)
+    return this._once(
+      'driver-old',
+      'info',
+      `Ton driver GPU date de ${Math.round(ageDays / 30)} mois (${drv.driverVersion}). Une mise à jour peut améliorer les perfs Fortnite.`,
+      { url }
+    );
   }
 
   /** Brancher un PingMonitor : relaie ses alertes avec l'anti-spam commun. */

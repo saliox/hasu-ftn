@@ -5,6 +5,12 @@
  * Chaque sonde retourne null en cas d'échec (GPU non NVIDIA, PowerShell
  * indisponible, etc.) — le diagnostic fonctionne avec les signaux présents.
  *
+ * Indépendance à la langue de Windows : les chemins de compteurs perfmon
+ * (`Get-Counter '\Process(*)...'`) sont LOCALISÉS (fr : « \Processus(*)\%
+ * temps processeur ») et les rendus de dates/nombres suivent la culture.
+ * On passe donc par les classes CIM (noms invariants) + ConvertTo-Json
+ * (nombres et dates en format invariant), jamais par du texte formaté.
+ *
  * IMPORTANT : ces sondes ne tournent JAMAIS en continu. Elles sont
  * déclenchées à l'épisode de stutter (probes.*) ou à intervalle lent
  * (15 s pour le throttle, 1×/semaine pour le driver). L'app d'un moniteur
@@ -13,9 +19,11 @@
 
 const { execFile } = require('child_process');
 
+const MAX_BUFFER = 8 * 1024 * 1024; // listes de process volumineuses
+
 function run(cmd, args, timeout = 5000) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout, windowsHide: true, encoding: 'utf8' }, (err, stdout) => {
+    execFile(cmd, args, { timeout, windowsHide: true, encoding: 'utf8', maxBuffer: MAX_BUFFER }, (err, stdout) => {
       resolve(err ? null : stdout);
     });
   });
@@ -25,8 +33,20 @@ function runPs(script, timeout = 8000) {
   return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], timeout);
 }
 
+/** ConvertTo-Json renvoie un objet seul (pas un tableau) pour un seul élément. */
+function parseJsonArray(out) {
+  if (!out) return null;
+  try {
+    const j = JSON.parse(out);
+    return Array.isArray(j) ? j : [j];
+  } catch {
+    return null;
+  }
+}
+
 /**
  * État GPU NVIDIA : température, throttle actif, version driver.
+ * (nvidia-smi sort des nombres invariants, pas de souci de culture.)
  * @returns {Promise<{tempC, throttleActive, driverVersion}|null>}
  */
 async function probeNvidia() {
@@ -35,7 +55,7 @@ async function probeNvidia() {
     '--format=csv,noheader',
   ]);
   if (!out) return null;
-  const [temp, reasons, driver] = out.trim().split(',').map((s) => s.trim());
+  const [temp, reasons, driver] = out.split(/\r?\n/)[0].split(',').map((s) => s.trim());
   const mask = parseInt(reasons, 16);
   return {
     tempC: parseFloat(temp),
@@ -46,30 +66,31 @@ async function probeNvidia() {
 }
 
 /**
- * Process tiers le plus gourmand en CPU à cet instant (échantillon 1 s).
+ * Process tiers le plus gourmand en CPU à cet instant, via la classe CIM
+ * Win32_PerfFormattedData_PerfProc_Process (noms invariants — Get-Counter
+ * avec un chemin anglais échoue sur un Windows non anglophone).
  * Exclut le jeu lui-même et les process système de base.
  * @returns {Promise<{name, cpuPct}|null>}
  */
 async function probeTopProcess(excludeNames = []) {
   const exclude = new Set(
-    ['idle', '_total', 'system', 'svchost', ...excludeNames.map((n) => n.replace(/\.exe$/i, ''))].map((n) =>
-      n.toLowerCase()
+    ['idle', '_total', 'system', 'svchost', 'memory compression', ...excludeNames.map((n) => n.replace(/\.exe$/i, ''))].map(
+      (n) => n.toLowerCase()
     )
   );
   const out = await runPs(
-    "(Get-Counter '\\Process(*)\\% Processor Time' -SampleInterval 1 -MaxSamples 1).CounterSamples | " +
-      'ForEach-Object { "{0}|{1}" -f $_.InstanceName, $_.CookedValue }'
+    'Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | ' +
+      'Sort-Object PercentProcessorTime -Descending | Select-Object -First 15 Name,PercentProcessorTime | ConvertTo-Json'
   );
-  if (!out) return null;
+  const rows = parseJsonArray(out);
+  if (!rows) return null;
   const cores = require('os').cpus().length || 1;
   let best = null;
-  for (const line of out.split(/\r?\n/)) {
-    const [name, val] = line.split('|');
-    if (!name || !val) continue;
-    const clean = name.trim().replace(/#\d+$/, '').toLowerCase();
-    if (exclude.has(clean)) continue;
-    const cpuPct = parseFloat(val) / cores; // normalisé sur la machine entière
-    if (Number.isFinite(cpuPct) && (!best || cpuPct > best.cpuPct)) best = { name: clean, cpuPct };
+  for (const r of rows) {
+    const name = String(r.Name || '').replace(/#\d+$/, '').toLowerCase();
+    if (!name || exclude.has(name)) continue;
+    const cpuPct = Number(r.PercentProcessorTime) / cores; // normalisé machine entière
+    if (Number.isFinite(cpuPct) && (!best || cpuPct > best.cpuPct)) best = { name, cpuPct };
   }
   return best;
 }
@@ -82,20 +103,24 @@ async function probeFreeRamMb() {
 }
 
 /**
- * Infos driver de la carte vidéo (tous vendeurs, via WMI).
+ * Infos driver de la carte vidéo (tous vendeurs, via CIM/JSON).
+ * La date sort en ISO invariant (« jj/MM/aaaa » rendu selon la culture
+ * française était lu à l'américaine par new Date, ou invalide).
  * @returns {Promise<{name, driverVersion, driverDate: Date|null}|null>}
  */
 async function probeVideoDriver() {
   const out = await runPs(
-    'Get-CimInstance Win32_VideoController | Select-Object -First 1 | ' +
-      'ForEach-Object { "{0}|{1}|{2}" -f $_.Name, $_.DriverVersion, $_.DriverDate }'
+    'Get-CimInstance Win32_VideoController | Select-Object -First 1 | ForEach-Object { @{' +
+      "n=$_.Name; v=$_.DriverVersion; d=if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } else { $null }" +
+      '} | ConvertTo-Json }'
   );
-  if (!out || !out.includes('|')) return null;
-  const [name, driverVersion, dateRaw] = out.trim().split('|');
-  const driverDate = dateRaw ? new Date(dateRaw.trim()) : null;
+  const rows = parseJsonArray(out);
+  if (!rows || !rows[0]) return null;
+  const r = rows[0];
+  const driverDate = r.d ? new Date(String(r.d)) : null;
   return {
-    name: (name || '').trim(),
-    driverVersion: (driverVersion || '').trim(),
+    name: String(r.n || '').trim(),
+    driverVersion: r.v ? String(r.v).trim() : null,
     driverDate: driverDate && !Number.isNaN(driverDate.getTime()) ? driverDate : null,
   };
 }
@@ -114,4 +139,4 @@ async function probeGamePatchAgeHours(paksDir) {
   }
 }
 
-module.exports = { probeNvidia, probeTopProcess, probeFreeRamMb, probeVideoDriver, probeGamePatchAgeHours };
+module.exports = { run, runPs, parseJsonArray, probeNvidia, probeTopProcess, probeFreeRamMb, probeVideoDriver, probeGamePatchAgeHours };

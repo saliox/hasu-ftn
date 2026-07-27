@@ -3,23 +3,44 @@
 /**
  * Édition sûre du GameUserSettings.ini de Fortnite.
  *
- * Règle d'or : on ne régénère JAMAIS le fichier entier depuis un parse
- * (les ini UE4 ont des sections dupliquées et des valeurs multi-champs).
- * On remplace uniquement, ligne à ligne, la première occurrence de chaque
- * clé connue — tout le reste est laissé strictement intact.
+ * Règles :
+ * - On ne régénère JAMAIS le fichier entier depuis un parse (les ini UE4 ont
+ *   des sections dupliquées et des valeurs multi-champs) : remplacement
+ *   ligne à ligne, tout le reste (commentaires, EOL de chaque ligne,
+ *   espaces) est laissé strictement intact.
+ * - Une clé gérée est remplacée dans TOUTES ses occurrences : UE applique la
+ *   dernière occurrence, donc modifier seulement la première pouvait changer
+ *   la mauvaise section en laissant la valeur effective intacte.
+ * - Les valeurs sont validées (mono-ligne) : une valeur contenant un saut de
+ *   ligne — profil partagé douteux — injecterait des lignes arbitraires.
+ * - Les comparaisons se font sur valeurs trimées (« Cle = 60 » ≡ « Cle=60 »).
  */
 
 const crypto = require('crypto');
 const fs = require('fs');
 
-/** Lit les valeurs actuelles des clés demandées. @returns {Map<key, value|null>} */
+const KEY_LINE = /^([^;=\[\r\n]+?)=(.*)$/;
+
+/** Valide et normalise une valeur de réglage. @throws si multi-ligne/invalide */
+function normalizeValue(key, value) {
+  if (value === null || value === undefined) throw new Error(`valeur manquante pour ${key}`);
+  const v = String(value);
+  if (/[\r\n\u{2028}\u{2029}]/u.test(v)) throw new Error(`valeur multi-ligne refusée pour ${key}`);
+  return v;
+}
+
+/**
+ * Lit les valeurs actuelles des clés demandées (dernière occurrence — c'est
+ * celle que le moteur applique). @returns {Map<key, value|null>}
+ */
 function getValues(text, keys) {
+  const wanted = new Set(keys);
   const out = new Map(keys.map((k) => [k, null]));
   for (const line of text.split(/\r?\n/)) {
-    const m = line.match(/^([^;=\[\r\n]+?)=(.*)$/);
+    const m = line.match(KEY_LINE);
     if (!m) continue;
     const key = m[1].trim();
-    if (out.has(key) && out.get(key) === null) out.set(key, m[2]);
+    if (wanted.has(key)) out.set(key, m[2]);
   }
   return out;
 }
@@ -31,37 +52,36 @@ function getValues(text, keys) {
 function diffValues(text, settings) {
   const current = getValues(text, Object.keys(settings));
   const changed = [], unchanged = [], missing = [];
-  for (const [key, to] of Object.entries(settings)) {
+  for (const [key, toRaw] of Object.entries(settings)) {
+    const to = normalizeValue(key, toRaw);
     const from = current.get(key);
     if (from === null) missing.push(key);
-    else if (from === String(to)) unchanged.push(key);
-    else changed.push({ key, from, to: String(to) });
+    else if (from.trim() === to.trim()) unchanged.push(key);
+    else changed.push({ key, from, to });
   }
   return { changed, unchanged, missing };
 }
 
 /**
- * Applique les valeurs (première occurrence de chaque clé, en place).
- * Les clés absentes du fichier ne sont PAS ajoutées (retournées dans
- * `missing`) : ajouter une clé au mauvais endroit d'un ini UE4 est risqué,
- * on préfère le signaler à l'UI.
+ * Applique les valeurs (toutes les occurrences de chaque clé, en place, en
+ * préservant le saut de ligne propre à chaque ligne). Les clés absentes du
+ * fichier ne sont PAS ajoutées (retournées dans `missing`) : ajouter une clé
+ * au mauvais endroit d'un ini UE4 est risqué, on préfère le signaler à l'UI.
  * @returns {{text, changed, unchanged, missing}}
  */
 function applyValues(text, settings) {
   const diff = diffValues(text, settings);
   if (diff.changed.length === 0) return { text, ...diff };
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const todo = new Map(diff.changed.map((c) => [c.key, c.to]));
-  const lines = text.split(/\r?\n/).map((line) => {
-    const m = line.match(/^([^;=\[\r\n]+?)=(.*)$/);
-    if (!m) return line;
+  // découpe en [contenu, eol, contenu, eol, …] pour préserver chaque EOL
+  const parts = text.split(/(\r\n|\n)/);
+  for (let i = 0; i < parts.length; i += 2) {
+    const m = parts[i].match(KEY_LINE);
+    if (!m) continue;
     const key = m[1].trim();
-    if (!todo.has(key)) return line;
-    const to = todo.get(key);
-    todo.delete(key); // première occurrence uniquement
-    return `${m[1]}=${to}`;
-  });
-  return { text: lines.join(eol), ...diff };
+    if (todo.has(key)) parts[i] = `${m[1]}=${todo.get(key)}`;
+  }
+  return { text: parts.join(''), ...diff };
 }
 
 /**
@@ -95,4 +115,4 @@ function hashFile(filePath) {
   }
 }
 
-module.exports = { getValues, diffValues, applyValues, writeIniAtomic, hashFile };
+module.exports = { getValues, diffValues, applyValues, writeIniAtomic, hashFile, normalizeValue };

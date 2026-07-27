@@ -60,6 +60,64 @@ test('backups : rotation + restauration réversible', () => {
   assert.ok(listBackups(bdir).length >= 2, 'le fichier écrasé a été sauvegardé avant restauration');
 });
 
+test('backups : restaurer le plus ancien à quota plein ne le détruit plus', () => {
+  // Régression : makeBackup→rotate tournait AVANT la lecture du backup à
+  // restaurer, qui pouvait donc être supprimé puis lever ENOENT.
+  const dir = tmpDir();
+  const ini = path.join(dir, 'GameUserSettings.ini');
+  const bdir = path.join(dir, 'backups');
+  fs.mkdirSync(bdir, { recursive: true });
+  const now = Date.now();
+  for (let i = 0; i < 30; i++) {
+    const p = path.join(bdir, `GameUserSettings-b${String(i).padStart(2, '0')}.ini`);
+    fs.writeFileSync(p, `FrameRateLimit=${i}\n`);
+    const t = (now - (30 - i) * 60000) / 1000;
+    fs.utimesSync(p, t, t);
+  }
+  fs.writeFileSync(ini, 'FrameRateLimit=999\n');
+  const oldest = listBackups(bdir).at(-1);
+  restoreBackup(oldest.path, ini, bdir); // ne doit plus lever ENOENT
+  assert.match(fs.readFileSync(ini, 'utf8'), /FrameRateLimit=0/);
+});
+
+test('SessionStore : session interrompue visible dans l’index (plus d’orphelins)', () => {
+  const dir = tmpDir();
+  const store = new SessionStore(dir);
+  const id = store.createSession({ startedAt: 5000, configHash: 'X' });
+  store.addEpisode(id, { startedAt: 1, spikes: 2 });
+  // pas de endSession : crash simulé → relecture depuis le disque
+  const store2 = new SessionStore(dir);
+  const list = store2.listSessions();
+  assert.strictEqual(list.length, 1);
+  assert.strictEqual(list[0].summary, null); // marquée « interrompue »
+  assert.strictEqual(store2.getSession(id).episodes.length, 1); // épisode persisté
+  // et purge() la nettoie
+  store2.purge(0);
+  assert.strictEqual(fs.existsSync(path.join(dir, `session-${id}.json`)), false);
+});
+
+test('applyProfile : no-op → aucun backup consommé', () => {
+  const dir = tmpDir();
+  const ini = path.join(dir, 'GameUserSettings.ini');
+  const bdir = path.join(dir, 'backups');
+  fs.writeFileSync(ini, 'FrameRateLimit=60.000000\r\n');
+  const r = applyProfile({ iniPath: ini, profile: { name: 'x', settings: { FrameRateLimit: '60.000000' } }, backupDir: bdir, isGameRunning: false });
+  assert.strictEqual(r.changed.length, 0);
+  assert.strictEqual(r.backupPath, null);
+  assert.strictEqual(fs.existsSync(bdir), false);
+});
+
+test('saveUserProfile : collisions suffixées au lieu d’écraser', () => {
+  const { saveUserProfile } = require('../config/profiles');
+  const dir = tmpDir();
+  const f1 = saveUserProfile(dir, { name: 'Duo 1v1', settings: { A: '1' } });
+  const f2 = saveUserProfile(dir, { name: 'Duo (1v1)', settings: { A: '2' } });
+  assert.notStrictEqual(f1, f2); // plus d'écrasement silencieux
+  const f1bis = saveUserProfile(dir, { name: 'Duo 1v1', settings: { A: '3' } });
+  assert.strictEqual(f1bis, f1); // même nom = mise à jour légitime
+  assert.notStrictEqual(saveUserProfile(dir, { name: '!!!', settings: {} }), saveUserProfile(dir, { name: '★★', settings: {} }));
+});
+
 test('writeIniAtomic : gère l’attribut lecture seule', () => {
   const dir = tmpDir();
   const ini = path.join(dir, 'test.ini');
