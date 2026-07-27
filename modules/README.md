@@ -189,6 +189,66 @@ store.compareConfigs(ancienHash, nouveauHash);
   (`M.scanRegions()`).
 - Réglages : région ping, alertes on/off, canal bêta.
 
+## Référence des paramètres — et leur impact sur l'app
+
+Tous les modules marchent avec leurs valeurs par défaut ; ce tableau sert à
+comprendre ce que chaque bouton de réglage changerait avant de l'exposer à
+l'utilisateur. Règle générale du kit : **la précision de la donnée d'abord,
+le coût machine ensuite** — les défauts sont calés pour qu'une app de mesure
+ne pèse jamais sur le jeu qu'elle mesure.
+
+### Mesure (SessionRecorder / RollingWindow / StreamingStats)
+
+| Paramètre | Défaut | Ce que ça règle | Impact si on le baisse / monte |
+|---|---|---|---|
+| `sampleMs` | 5000 | Granularité des points du graphe de session | Baisser = graphes plus fins mais plus d'écritures disque et de lignes stockées (~720/h à 5 s). Monter = historique plus léger, courbes moins détaillées. |
+| `liveMs` | 1000 | Cadence de l'affichage FPS temps réel | Baisser sous 1 s n'apporte rien à l'œil et augmente les messages IPC. Monter (2–4 s, ce que fait le CpuGovernor sous charge) = moins de CPU/IPC, affichage moins réactif. |
+| `RollingWindow.windowMs` | 60 000 | Fenêtre du « FPS moyen / 1 % low » affiché | Court (10–20 s) = chiffres nerveux qui réagissent vite aux changements de scène ; long (2–5 min) = chiffres stables mais qui masquent les variations récentes. |
+| `RollingWindow.minFrames` | 100 | Minimum de frames avant d'afficher des stats | Baisser = affichage plus tôt en début de partie, mais p99/1 % low n'ont statistiquement aucun sens sous ~100 frames (ils valent « la pire frame »). |
+| `StreamingStats.binMs` | 0,1 | Précision du p99/1 % low de fin de session | Plus fin = plus précis mais plus de mémoire (10 000 compteurs par tranche de 1000 ms). 0,1 ms est déjà en dessous de ce qui est perceptible. |
+
+### Détection de stutter (StutterDetector)
+
+| Paramètre | Défaut | Ce que ça règle | Impact |
+|---|---|---|---|
+| `minSpikeMs` | 25 | Plancher absolu pour compter un spike | Baisser (16 ms) = détecte des micro-à-coups invisibles à 60 Hz → beaucoup plus d'épisodes, diagnostics plus fréquents (chaque épisode déclenche les sondes système). Monter (33 ms) = ne signale que les accrocs bien visibles. |
+| `ratio` | 2,5 | Sensibilité relative au régime courant | Baisser (1,5–2) = plus sensible en haut FPS, plus de faux positifs sur les variations normales. Monter (3–4) = quasi que les gros hitchs. |
+| `warmupFrames` | 50 | Frames d'apprentissage avant toute détection | Trop bas = faux spikes pendant le chargement de la partie ; trop haut = les stutters du tout début (compilation de shaders !) passent inaperçus. |
+| `episodeGapMs` | 2000 | Regroupement des spikes en épisodes | Court = plus d'épisodes séparés → plus de toasts et de sondes ; long = un seul épisode par « passage difficile », diagnostic plus synthétique. |
+| `maxEpisodeMs` | 30 000 | Durée max d'un épisode | Garde-fou mémoire/latence du diagnostic pendant une longue dégradation ; le monter retarde le diagnostic dans ces cas. |
+| `medianEveryN` | 16 | Fréquence de recalcul de la médiane de référence | Baisser = référence plus réactive mais tri plus fréquent (coût CPU sur le chemin le plus chaud du kit) ; monter = quasi gratuit mais adaptation un peu plus lente aux changements de régime. |
+
+### Réseau (PingMonitor)
+
+| Paramètre | Défaut | Ce que ça règle | Impact |
+|---|---|---|---|
+| `intervalMs` | 5000 | Cadence du ping en partie | Plus court = détection plus rapide d'un pic, un peu plus de trafic ICMP (négligeable). |
+| `spikeRatio` / `spikeStreak` | 2 / 3 | Seuil et persistance d'un pic de ping | Baisser = alerte plus vite mais sensible aux pics isolés inoffensifs ; monter = ne signale que les vraies dégradations soutenues. |
+| `lossPerMin` | 2 | Timeouts/min = « perte de paquets » | Baisser (1) = très sensible, risque d'alerter sur un timeout isolé ; monter = ne réagit qu'à une connexion vraiment instable. |
+
+### Alertes & capteurs (AlertCenter, probes)
+
+| Paramètre | Défaut | Ce que ça règle | Impact |
+|---|---|---|---|
+| `throttlePollMs` | 15 000 | Cadence du contrôle throttle GPU en partie | Chaque contrôle = un appel nvidia-smi (léger mais pas gratuit). 15 s suffit : un throttle thermique est un phénomène de dizaines de secondes. |
+| Seuils 88 °C (NVIDIA) / 95 °C (ACPI) | — | Déclenchement des alertes température | Baisser = alertes plus précoces mais faux positifs sur les GPU qui tournent chaud par design ; l'ACPI garde volontairement une marge (mesure machine, approximative). |
+| `DRIVER_MAX_AGE_DAYS` | 180 | Ancienneté du driver qui déclenche la suggestion | Baisser = suggère plus souvent (risque de lasser) ; ce n'est jamais qu'une info, 1 contrôle/semaine max. |
+
+### Limite CPU de l'app (CpuGovernor)
+
+| Paramètre | Défaut | Ce que ça règle | Impact |
+|---|---|---|---|
+| `maxCpuPct` | 10 | Le réglage utilisateur « CPU max de l'app » (% d'un cœur) | Bas (5 %) = l'app devient ultra discrète mais l'affichage temps réel passe vite en cadence réduite. Haut (25 %+) = tout reste fluide en permanence, l'app pèse un peu plus. Dans tous les cas la **donnée** (capture PresentMon, samples 5 s) n'est jamais dégradée — seulement l'affichage et les sondes. |
+| `windowMs` | 5000 | Fenêtre de mesure de sa propre consommation | Court = réagit vite aux pics mais change de niveau plus souvent ; long = très stable, adaptation plus lente. L'hystérésis (2 fenêtres dans chaque sens) évite déjà le ping-pong. |
+
+### Stockage & config (SessionStore, backups, GameWatcher)
+
+| Paramètre | Défaut | Ce que ça règle | Impact |
+|---|---|---|---|
+| `purge(days)` | 90 | Rétention des sessions détaillées | Monter = plus d'historique pour les comparatifs avant/après, plus de disque (modeste : ~quelques Ko/session). Les résumés de l'index sont conservés quoi qu'il arrive. |
+| `KEEP` (backups) | 30 | Nombre de sauvegardes d'ini conservées | Monter = remonte plus loin en arrière ; baisser = risque d'évincer une config connue-bonne (chaque application de profil consomme un slot — uniquement quand quelque chose change réellement). |
+| `GameWatcher.pollMs` | 10 000 | Détection du lancement/fermeture du jeu | Court = la mesure démarre plus vite après le lancement (on perd les premières secondes sinon) mais un appel tasklist plus fréquent ; long = économe mais le début de session est tronqué. |
+
 ## Tests
 
 ```bash
