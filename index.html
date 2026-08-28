@@ -278,10 +278,11 @@ header.nav.scrolled{
   color:#c8bcff;font-size:.66rem;font-weight:800;letter-spacing:.06em;padding:5px 9px;border-radius:999px}
 /* Mobile : la maquette flottante déborde/chevauche sous ~620px — on ne garde qu'un overlay réduit */
 @media (max-width:620px){
-  .screen{aspect-ratio:4/5}
+  .screen{aspect-ratio:auto;height:240px}
   .screen .health-card,.screen .tag-bound{display:none}
   .overlay-hud{min-width:0;left:14px;right:14px;top:14px;padding:11px 13px}
   .overlay-hud .fps{font-size:1.8rem}
+  .mock-wrap .sec-float{position:static;transform:none;margin:14px auto 0}
 }
 
 /* =============================================================
